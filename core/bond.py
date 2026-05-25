@@ -175,6 +175,23 @@ class Bond:
         mv = self.market_value_hkd(hkd_curve, usd_curve)
         return md * mv * 0.0001
 
+    def convexity(
+        self, hkd_curve: YieldCurve, usd_curve: YieldCurve, bump_bp: float = 1.0
+    ) -> float:
+        """
+        数值凸度（年²）：
+            C = (P_up + P_down - 2×P0) / (P0 × bump²)
+        凸度越高，利率大幅波动时价格跌幅越小（对投资者有利）。
+        负凸度见于嵌入退保期权的负债端。
+        """
+        p0  = self.price(hkd_curve, usd_curve)
+        p_u = self.price(hkd_curve.shift(bump_bp), usd_curve.shift(bump_bp))
+        p_d = self.price(hkd_curve.shift(-bump_bp), usd_curve.shift(-bump_bp))
+        if abs(p0) < 1e-10:
+            return 0.0
+        bump = bump_bp / 10_000
+        return (p_u + p_d - 2 * p0) / (p0 * bump ** 2)
+
     # ── Make Whole Call 赎回价格 ─────────────────────────────────────────
     def mwc_call_price(
         self, hkd_gov_curve: YieldCurve, usd_gov_curve: YieldCurve
@@ -219,6 +236,7 @@ class Bond:
             "Face (M HKD)":     round(self.face_value * self._fx_rate / 1e6, 2),
             "MV (M HKD)":       round(mv / 1e6, 3),
             "Mod Dur (yr)":     round(md, 2),
+            "Convexity (yr²)":  round(self.convexity(hkd_curve, usd_curve), 2),
             "DV01 (HKD)":       round(dv),
             "MWC Price":        round(mwc, 4) if mwc else "N/A",
         }

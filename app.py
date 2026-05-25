@@ -1,6 +1,6 @@
 """
 HKRBC Asset Model — Streamlit Dashboard
-支持：持仓总览、ALM 久期分析、PCR 资本压测、ESG 投资收益投影
+支持：持仓总览、ALM 久期分析、PCR 资本压测、ESG 投资收益投影、现金流投影
 """
 import os
 import sys
@@ -22,6 +22,7 @@ from core.yield_curve import (
 )
 from core.portfolio   import Portfolio
 from core.hkrbc_risk  import HKRBCRiskEngine
+from core.cashflow    import CashFlowProjection
 from esg_connector.loader import ESGLoader
 
 # ════════════════════════════════════════════════════════════════════════
@@ -203,11 +204,12 @@ st.divider()
 # ════════════════════════════════════════════════════════════════════════
 # 四个 Tab
 # ════════════════════════════════════════════════════════════════════════
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📋 Portfolio Overview",
     "📐 ALM Metrics",
     "⚠️ PCR Capital",
     "📈 Investment Return",
+    "💰 Cash Flow Projection",
 ])
 
 # ────────────────────────────────────────────────────────────────────────
@@ -598,3 +600,157 @@ with tab4:
 
 *注：earned rate 为简化估算，实际实现须考虑 HTM 摊余成本、FVOCI 浮动、资产滚动再投资等因素。*
             """)
+
+# ────────────────────────────────────────────────────────────────────────
+# Tab 5: Cash Flow Projection
+# ────────────────────────────────────────────────────────────────────────
+with tab5:
+    st.subheader("💰 Asset Cash Flow Projection（资产现金流时间轴）")
+
+    cfp = CashFlowProjection(
+        bonds=portfolio.bonds,
+        equities=portfolio.equities,
+        cash_pos=portfolio.cash,
+        valuation_date=val_date,
+    )
+
+    # ── 用户输入负债现金流（可选）────────────────────────────────────
+    with st.expander("📌 输入负债现金流（可选，用于错配分析）", expanded=False):
+        st.markdown(
+            "逐年输入预期负债现金流出（保单赔付 + 满期 + 退保），单位 M HKD。"
+            "留空则跳过错配分析。"
+        )
+        liab_input_str = st.text_area(
+            "格式：year:amount，每行一条，例如：\n2026:15\n2027:20\n2028:18",
+            height=120,
+            placeholder="2026:15\n2027:20\n2028:18",
+        )
+        liab_cf: dict = {}
+        if liab_input_str.strip():
+            for line in liab_input_str.strip().splitlines():
+                try:
+                    yr_s, amt_s = line.split(":")
+                    liab_cf[int(yr_s.strip())] = float(amt_s.strip()) * 1e6
+                except ValueError:
+                    pass
+
+    # ── 年度现金流汇总 ────────────────────────────────────────────────
+    summary_df = cfp.annual_summary(hkd_curve, usd_curve, liab_cf or None)
+
+    if summary_df.empty:
+        st.warning("无法生成现金流投影，请检查持仓数据。")
+    else:
+        # ── 堆叠柱图：各类现金流来源 ──────────────────────────────────
+        st.subheader("年度资产现金流构成（M HKD）")
+        cf_cols = ["Coupon", "Principal", "Dividend", "Cash Income"]
+        cf_colors = {
+            "Coupon":       "#2563eb",
+            "Principal":    "#7c3aed",
+            "Dividend":     "#16a34a",
+            "Cash Income":  "#f59e0b",
+        }
+        fig_cf = go.Figure()
+        for col in cf_cols:
+            if col in summary_df.columns:
+                fig_cf.add_trace(go.Bar(
+                    name=col,
+                    x=summary_df["Year"].astype(str),
+                    y=summary_df[col],
+                    marker_color=cf_colors[col],
+                ))
+        # 叠加负债现金流折线（若有）
+        if "Liability CF" in summary_df.columns:
+            fig_cf.add_trace(go.Scatter(
+                name="Liability CF",
+                x=summary_df["Year"].astype(str),
+                y=summary_df["Liability CF"],
+                mode="lines+markers",
+                line=dict(color="#dc2626", width=2.5, dash="dot"),
+                marker=dict(size=7),
+            ))
+        fig_cf.update_layout(
+            barmode="stack",
+            xaxis_title="Year", yaxis_title="Cash Flow (M HKD)",
+            height=360, margin=dict(l=0, r=0, t=10, b=0),
+            legend=dict(orientation="h", y=-0.18),
+        )
+        st.plotly_chart(fig_cf, use_container_width=True)
+
+        # ── 现金流错配（若有负债数据）────────────────────────────────
+        if "CF Gap" in summary_df.columns:
+            st.subheader("现金流错配分析（Asset CF − Liability CF）")
+            fig_gap = go.Figure(go.Bar(
+                x=summary_df["Year"].astype(str),
+                y=summary_df["CF Gap"],
+                marker_color=[
+                    "#16a34a" if v >= 0 else "#dc2626"
+                    for v in summary_df["CF Gap"]
+                ],
+                text=[f"{v:+.1f}M" for v in summary_df["CF Gap"]],
+                textposition="outside",
+            ))
+            fig_gap.add_hline(y=0, line_color="#64748b", line_dash="dot")
+            fig_gap.update_layout(
+                xaxis_title="Year", yaxis_title="Gap (M HKD)",
+                height=280, margin=dict(l=0, r=0, t=10, b=0),
+            )
+            st.plotly_chart(fig_gap, use_container_width=True)
+            st.markdown(
+                '<div class="warn-box">📌 正值 = 当年资产流入 > 负债流出（再投资风险）；'
+                '负值 = 资产流入不足（流动性风险）。</div>',
+                unsafe_allow_html=True,
+            )
+
+        # ── 数值汇总表 ────────────────────────────────────────────────
+        st.subheader("年度现金流明细表（M HKD）")
+        st.dataframe(summary_df.set_index("Year"), use_container_width=True)
+
+        # ── Maturity Ladder ───────────────────────────────────────────
+        st.subheader("债券到期分布（Maturity Ladder）")
+        ladder_df = cfp.maturity_ladder(hkd_curve, usd_curve)
+        col_lad, col_lad2 = st.columns([2, 1], gap="medium")
+        with col_lad:
+            fig_lad = px.bar(
+                ladder_df, x="Year", y="Principal (M HKD)",
+                text="% of Total",
+                color="Principal (M HKD)",
+                color_continuous_scale="Blues",
+            )
+            fig_lad.update_traces(texttemplate="%{text}%", textposition="outside")
+            fig_lad.update_layout(
+                height=280, margin=dict(l=0, r=0, t=10, b=0),
+                coloraxis_showscale=False,
+            )
+            st.plotly_chart(fig_lad, use_container_width=True)
+        with col_lad2:
+            st.dataframe(ladder_df, use_container_width=True)
+
+        # ── 凸度汇总（与 Tab 2 呼应）────────────────────────────────
+        st.subheader("债券凸度分布（Convexity）")
+        convexity_data = []
+        for b in portfolio.bonds:
+            convexity_data.append({
+                "Name":           b.name[:30],
+                "Mod Dur (yr)":   round(b.modified_duration(hkd_curve, usd_curve), 2),
+                "Convexity (yr²)": round(b.convexity(hkd_curve, usd_curve), 2),
+                "MV (M HKD)":     round(b.market_value_hkd(hkd_curve, usd_curve) / 1e6, 2),
+                "Rating":         b.rating_sp,
+            })
+        df_conv = pd.DataFrame(convexity_data)
+        fig_conv = px.scatter(
+            df_conv, x="Mod Dur (yr)", y="Convexity (yr²)",
+            size="MV (M HKD)", color="Rating",
+            hover_name="Name",
+            color_discrete_sequence=px.colors.qualitative.Set2,
+            size_max=35,
+        )
+        fig_conv.add_hline(y=0, line_dash="dot", line_color="#94a3b8",
+                           annotation_text="负凸度区域（负债端典型）")
+        fig_conv.update_layout(
+            height=300, margin=dict(l=0, r=0, t=10, b=0),
+        )
+        st.plotly_chart(fig_conv, use_container_width=True)
+        st.caption(
+            "💡 资产端债券均为正凸度（曲线上方），而含退保期权的保险负债通常呈负凸度——"
+            "即使 Duration Match，大幅利率变动时仍会出现 Gap 扩大。"
+        )
