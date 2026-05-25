@@ -1,0 +1,6 @@
+asset_id,name,asset_class,market_type,shares,price,currency,beta,dividend_yield
+E01,Pacific Holdings Ltd,EQUITY,HK_LISTED,200000,45.2,HKD,1.05,0.04
+E02,Global Finance Corp,EQUITY,HK_LISTED,150000,28.6,HKD,0.95,0.055
+E03,Asia REIT Fund,REIT,REIT,500000,8.5,HKD,0.7,0.062
+E04,International Blue Chip,EQUITY,DEVELOPED,1000,185.0,USD,1.1,0.018
+E05,Regional Growth Fund,EQUITY,HK_LISTED,800000,3.2,HKD,1.25,0.03
